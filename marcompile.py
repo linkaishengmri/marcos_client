@@ -15,6 +15,7 @@ except ModuleNotFoundError:
 # 0: keep original marcompile; 1: use bdata_fast to generate instruction events with tick;
 # 2: ompare the results diff based on mode 1; 3: use bdata_fast without tick
 USE_BDATA_FAST = 1
+USE_ARRAY_COMPILER = True
 
 from bdata_fast import  bdata_fast
 import time, datetime
@@ -247,6 +248,16 @@ def dict2bin(
                # vibration reference reg and gates
                'vib_reg', 'vib_pinc_high_valid', 'vib_poff_high_valid', 'vib_pinc_valid', 'vib_poff_valid', 'vib_amp_valid', 'vib_rst', 
                ]
+
+    if USE_ARRAY_COMPILER and USE_BDATA_FAST in (1, 3):
+        from compile_arrays import ordered_events
+        events = ordered_events(sd, col_arr, col2buf, initial_bufs, latencies, grad_board)
+        if events is not None:
+            tick("dict2bin.array_changelist_ready")
+            result = bdata_fast(events, initial_bufs, MARGA_BUFS, COUNTER_MAX)
+            tick("dict2bin.array_instruction_generation")
+            print("Generated {:d} changelist".format(len(events)))
+            return result
     
     changelist = []
     changelist_grad = []
