@@ -9,11 +9,14 @@ import marcompile as mc
 
 
 class ArrayCompilerTest(unittest.TestCase):
-    def compile(self, sequence, enabled, mode=1, board='ocra1_5761', trigger=0, capture=False):
-        initial = np.zeros(mc.MARGA_BUFS, np.uint16)
-        initial[0] = 0x100  # divider zero: 26-cycle minimum gradient interval
-        latency = np.zeros(mc.MARGA_BUFS, np.uint16)
-        latency[1:3] = 3
+    def compile(self, sequence, enabled, mode=1, board='ocra1_5761', trigger=0, capture=False,
+                initial=None, latency=None):
+        if initial is None:
+            initial = np.zeros(mc.MARGA_BUFS, np.uint16)
+            initial[0] = 0x100  # divider zero: 26-cycle minimum gradient interval
+        if latency is None:
+            latency = np.zeros(mc.MARGA_BUFS, np.uint16)
+            latency[1:3] = 3
         with contextlib.ExitStack() as stack:
             stack.enter_context(patch.object(mc, 'USE_ARRAY_COMPILER', enabled))
             stack.enter_context(patch.object(mc, 'USE_BDATA_FAST', mode))
@@ -94,6 +97,21 @@ class ArrayCompilerTest(unittest.TestCase):
             times = np.arange(n, dtype=np.int64)*20+2000
             self.compare({'tx0_i': (times, np.arange(n, dtype=np.uint32))})
         self.compare({'tx0_i': (times.astype(float)+.25, np.arange(n, dtype=np.uint32))})
+
+    def test_nonzero_initial_state_and_noncontiguous_readonly_inputs(self):
+        rng = np.random.default_rng(813)
+        initial = rng.integers(0,65536,mc.MARGA_BUFS,dtype=np.uint16)
+        initial[0] = 0x100
+        latency = np.arange(mc.MARGA_BUFS,dtype=np.uint16)*2
+        for board in ('ocra1','ocra1_5761','gpa-fhdo'):
+            sd = self.payload(3000,board)
+            for key,(times,values) in sd.items():
+                times,values = times[::2],values[::2]
+                times.flags.writeable = values.flags.writeable = False
+                sd[key] = times,values
+            before = {k:(t.tobytes(),v.tobytes()) for k,(t,v) in sd.items()}
+            self.compare(sd,board=board,initial=initial,latency=latency)
+            self.assertEqual(before,{k:(t.tobytes(),v.tobytes()) for k,(t,v) in sd.items()})
 
 
 if __name__ == '__main__':
