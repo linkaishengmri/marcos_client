@@ -691,18 +691,21 @@ class Device:
         rx0_norm_factor = self._rx0_cic_factor / (1 << 24)
         rx1_norm_factor = self._rx0_cic_factor / (1 << 24)
 
+        # MessagePack RX arrays contain uint32 sample values. An explicit
+        # int64 intermediate avoids inferring a dtype from every Python integer
+        # while retaining the existing int32 wrap and float/IQ arithmetic.
         try:
             rxd_iq["rx0"] = rx0_norm_factor * (
-                np.array(rxd["rx0_i"]).astype(np.int32).astype(float)
-                + 1j * np.array(rxd["rx0_q"]).astype(np.int32).astype(float)
+                np.asarray(rxd["rx0_i"], dtype=np.int64).astype(np.int32).astype(float)
+                + 1j * np.asarray(rxd["rx0_q"], dtype=np.int64).astype(np.int32).astype(float)
             )
         except (KeyError, TypeError):
             pass
 
         try:
             rxd_iq["rx1"] = rx1_norm_factor * (
-                np.array(rxd["rx1_i"]).astype(np.int32).astype(float)
-                + 1j * np.array(rxd["rx1_q"]).astype(np.int32).astype(float)
+                np.asarray(rxd["rx1_i"], dtype=np.int64).astype(np.int32).astype(float)
+                + 1j * np.asarray(rxd["rx1_q"], dtype=np.int64).astype(np.int32).astype(float)
             )
         except (KeyError, TypeError):
             pass
