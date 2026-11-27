@@ -4,7 +4,7 @@ import unittest
 import msgpack
 import numpy as np
 
-from device import Device
+from device import Device, _rx_integer_array
 
 
 def previous_decode(dev, raw):
@@ -67,6 +67,30 @@ class RXDecodeTests(unittest.TestCase):
                     {'rx0_i': None, 'rx0_q': [1], 'rx1_i': [2], 'rx1_q': [3]}):
             with self.subTest(raw=raw):
                 self.assert_same(raw)
+
+    def test_typed_buffer_keeps_unsigned_bits_and_owns_its_storage(self):
+        values = [0, 2**31, 2**32-1]
+        samples = _rx_integer_array(values)
+        self.assertEqual(samples.dtype, np.dtype(np.uint32))
+        values[:] = [9, 9, 9]
+        np.testing.assert_array_equal(samples, [0, 2**31, 2**32-1])
+
+    def test_non_wire_inputs_retain_previous_conversion(self):
+        cases = ([0, -1, 2**32-1], [0, 2**32, 2**63],
+                 [0., 2.5e9, -3.5e9, float('nan'), float('inf')],
+                 ['0', '-1', '123'], [[0, 1], [2, 3]],
+                 np.array([0, 2**63, 2**64-1], dtype=np.uint64))
+        with np.errstate(invalid='ignore', over='ignore'):
+            for values in cases:
+                with self.subTest(values=values):
+                    self.assert_same({'rx0_i': values, 'rx0_q': values})
+
+    def test_platform_with_non_32_bit_unsigned_int_uses_fallback(self):
+        from unittest.mock import patch
+        class WideBuffer:
+            itemsize = 8
+        with patch('device._integer_buffer', return_value=WideBuffer()):
+            self.assert_same({'rx0_i': [1, 2**31], 'rx0_q': [3, 2**32-1]})
 
 
 if __name__ == '__main__':
