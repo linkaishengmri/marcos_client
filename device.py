@@ -570,6 +570,7 @@ class Device:
                     # TODO: can add extra manipulation here, e.g. add to another array etc
                     self.gradb.bin_config["latencies"],
                     self._trig_wait_time,
+                    ocra1_safe=self._grad_board == "ocra1_5761",
                 ),
                 dtype=np.uint32,
             )

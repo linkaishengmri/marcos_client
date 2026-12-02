@@ -213,11 +213,35 @@ def csv2bin(
     return cl2bin(changelist, changelist_grad, initial_bufs, trig_wait_time)
 
 
+def _deduplicate_ocra1_events(times, values):
+    """Remove repeated DAC codes from a complete axis, retaining its endpoints.
+
+    Work on a temporary view: a later append can insert a different value
+    between two currently equal codes, making the latter a required restore.
+    """
+    times, values = np.asarray(times), np.asarray(values)
+    if len(times) < 2:
+        return times, values
+    if np.any(times[1:] <= times[:-1]):
+        order = np.argsort(times, kind="stable")
+        times, values = times[order], values[order]
+        same_time = times[1:] == times[:-1]
+        if np.any(same_time & (values[1:] != values[:-1])):
+            raise ValueError("Conflicting OCRA1 DAC values on one axis at the same time")
+        unique = np.r_[True, ~same_time]
+        times, values = times[unique], values[unique]
+    keep = np.r_[True, values[1:] != values[:-1]]
+    keep[-1] = True  # The final event also anchors sequence duration.
+    return times[keep], values[keep]
+
+
 def dict2bin(
     sd,
     initial_bufs=np.zeros(MARGA_BUFS, dtype=np.uint16),
     latencies=np.zeros(MARGA_BUFS, dtype=np.int32),
     trig_wait_time=0,
+    *,
+    ocra1_safe=False,
 ):
     """sd: sequence dictionary, consisting of something in the form of:
 
@@ -226,6 +250,9 @@ def dict2bin(
       'fhdo_vy': ( np.array([10000, 12000, 14000, 16000]), np.array([1, 2, 55555, 33333]) ) }
 
     etc. Same binary format as in the CSV file.
+
+    ocra1_safe: for OCRA1_5761 DAC samples, omit repeated codes after all
+    additions and reject updates that overlap the shared SPI busy interval.
 
     latencies: inherent buffer latencies to take into
     account. Latencies are primarily relevant to the gradients, but
@@ -248,11 +275,15 @@ def dict2bin(
                'vib_reg', 'vib_pinc_high_valid', 'vib_poff_high_valid', 'vib_pinc_valid', 'vib_poff_valid', 'vib_amp_valid', 'vib_rst', 
                ]
     
+    # Only the DAC-sample dictionary path opts in; raw commands/CSV are unchanged.
+    ocra1_safe = ocra1_safe and grad_board == "ocra1_5761"
     changelist = []
     changelist_grad = []
     tick("dict2bin.start_changelist_and_gard_generation")
     for k, vals in sd.items(): # iterate over dictionary keys
         col_idx = col_arr.index(k)
+        if ocra1_safe and k in ("ocra1_vx", "ocra1_vy", "ocra1_vz", "ocra1_vz2"):
+            vals = _deduplicate_ocra1_events(*vals)
         changelist_grad_local = []
         buf_idces, values, masks = col2buf(col_idx, vals[1]) # single element or array of values
         t_corr = vals[0] - latencies[buf_idces[0]]
@@ -270,7 +301,8 @@ def dict2bin(
             changelist_grad_local.sort(key=lambda change: change[0])
             changelist_grad += changelist_grad_local
     # tick("dict2bin.end_changelist_and_gard_generation")
-    return cl2bin(changelist, changelist_grad, initial_bufs, trig_wait_time)
+    return cl2bin(changelist, changelist_grad, initial_bufs, trig_wait_time,
+                  ocra1_safe=ocra1_safe)
 
 
 def cl2bin(
@@ -278,6 +310,8 @@ def cl2bin(
     changelist_grad,
     initial_bufs=np.zeros(MARGA_BUFS, dtype=np.uint16),
     trig_wait_time=0,
+    *,
+    ocra1_safe=False,
 ):
     """Central compilation function. Accepts two changelists:
 
@@ -313,8 +347,12 @@ def cl2bin(
         k for sl in changelist_grad_paired for k in sl
     ]  # https://stackabuse.com/python-how-to-flatten-list-of-lists/
     # tick("cl2bin.end_grad_changelist_sorting")
-    t_last = [0, 0]  # no updates have previously happened; [LSB, MSB]
+    t_last = [None, None] if ocra1_safe else [0, 0]  # [LSB, MSB]
     spi_div = (initial_bufs[0] & 0xFC) >> 2
+    # 24 serial bits plus input pipeline and return to IDLE (ocra1_iface.sv).
+    spi_interval = 24 * (int(spi_div) + 1) + 5
+    group_time = previous_broadcast = None
+    group_axis = previous_axis = None
     changelist_grad_shifted = []
     num_chgs = [0, 0]  # [LSB, MSB]
     grad_vals = [initial_bufs[1], initial_bufs[2]]  # [LSB, MSB] current output data
@@ -358,7 +396,7 @@ def cl2bin(
                 # time for GPA-FHDO
                 changelist_grad_shifted.append(c)
         else:
-            if t - t_last[idx] < 24 * (1 + spi_div) + 2:
+            if not ocra1_safe and t - t_last[idx] < 24 * (1 + spi_div) + 2:
                 warnings.warn(
                     "Gradient updates are too frequent for selected SPI divider. Missed samples are likely!",
                     MarGradWarning,
@@ -371,6 +409,22 @@ def cl2bin(
             grad_vals[idx] = data  # update the last known buffer value
             changelist_grad_shifted.append(c)
             num_chgs = [0, 0]
+
+        if ocra1_safe and msb:
+            axis = ("X", "Y", "Z", "Z2")[(int(data) >> 9) & 3]
+            if t != group_time:
+                previous_broadcast, previous_axis = group_time, group_axis
+                group_time, group_axis = t, axis
+            # Check the actual preload time, including t-1/t-3/t-5 for
+            # simultaneous axes, against the preceding group's broadcast.
+            actual_time = changelist_grad_shifted[-1][0]
+            if previous_broadcast is not None and actual_time - previous_broadcast < spi_interval:
+                raise ValueError(
+                    f"OCRA1 gradient updates too close: {previous_axis} broadcast at "
+                    f"{previous_broadcast} -> {axis} write at {actual_time} FPGA cycles; "
+                    f"gap {actual_time - previous_broadcast}, required {spi_interval} "
+                    f"cycles (SPI divider {spi_div})."
+                )
 
     changelist += changelist_grad_shifted
     changelist.sort(key=sortfn)  # sort by time
