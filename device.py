@@ -3,6 +3,7 @@
 # Basic toolbox for server operations; wraps up a lot of stuff to avoid the need for hardcoding on the user's side.
 
 import socket, time, warnings
+from array import array as _integer_buffer
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -11,6 +12,24 @@ import grad_board as gb
 import server_comms as sc
 import marcompile as mc
 from acquisition import AcquisitionAborted
+
+
+def _rx_integer_array(values):
+    """Build uint32 wire samples without NumPy's general list conversion.
+
+    array('I') owns a native-endian C integer buffer; frombuffer keeps it alive.
+    Signed/oversized values, non-integer lists and NumPy inputs retain the old
+    conversion path, including its shapes, dtype inference and error behavior.
+    """
+    if isinstance(values, (list, tuple)):
+        try:
+            words = _integer_buffer('I', values)
+        except (OverflowError, TypeError, ValueError):
+            pass
+        else:
+            if words.itemsize == 4:
+                return np.frombuffer(words, dtype=np.uint32)
+    return np.array(values)
 
 
 class Device:
@@ -692,18 +711,21 @@ class Device:
         rx0_norm_factor = self._rx0_cic_factor / (1 << 24)
         rx1_norm_factor = self._rx0_cic_factor / (1 << 24)
 
+        # MessagePack RX arrays contain uint32 sample values. Construct their
+        # typed buffer directly, retaining the existing int32 wrap and float/IQ
+        # arithmetic. This changes no server messages or sample values.
         try:
             rxd_iq["rx0"] = rx0_norm_factor * (
-                np.array(rxd["rx0_i"]).astype(np.int32).astype(float)
-                + 1j * np.array(rxd["rx0_q"]).astype(np.int32).astype(float)
+                _rx_integer_array(rxd["rx0_i"]).astype(np.int32).astype(float)
+                + 1j * _rx_integer_array(rxd["rx0_q"]).astype(np.int32).astype(float)
             )
         except (KeyError, TypeError):
             pass
 
         try:
             rxd_iq["rx1"] = rx1_norm_factor * (
-                np.array(rxd["rx1_i"]).astype(np.int32).astype(float)
-                + 1j * np.array(rxd["rx1_q"]).astype(np.int32).astype(float)
+                _rx_integer_array(rxd["rx1_i"]).astype(np.int32).astype(float)
+                + 1j * _rx_integer_array(rxd["rx1_q"]).astype(np.int32).astype(float)
             )
         except (KeyError, TypeError):
             pass

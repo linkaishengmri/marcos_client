@@ -15,6 +15,7 @@ except ModuleNotFoundError:
 # 0: keep original marcompile; 1: use bdata_fast to generate instruction events with tick;
 # 2: ompare the results diff based on mode 1; 3: use bdata_fast without tick
 USE_BDATA_FAST = 1
+USE_ARRAY_COMPILER = True
 
 from bdata_fast import  bdata_fast
 import time, datetime
@@ -274,16 +275,32 @@ def dict2bin(
                # vibration reference reg and gates
                'vib_reg', 'vib_pinc_high_valid', 'vib_poff_high_valid', 'vib_pinc_valid', 'vib_poff_valid', 'vib_amp_valid', 'vib_rst', 
                ]
-    
-    # Only the DAC-sample dictionary path opts in; raw commands/CSV are unchanged.
+
+    # Both compiler paths consume the same complete, quantized DAC streams.
+    # Never deduplicate the caller's arrays in place: later appends may need
+    # an event which is redundant in the current sequence.
     ocra1_safe = ocra1_safe and grad_board == "ocra1_5761"
+    if ocra1_safe:
+        sd = {key: (_deduplicate_ocra1_events(*values)
+                    if key in ("ocra1_vx", "ocra1_vy", "ocra1_vz", "ocra1_vz2")
+                    else values) for key, values in sd.items()}
+
+    if USE_ARRAY_COMPILER and USE_BDATA_FAST in (1, 3):
+        from compile_arrays import ordered_events
+        events = ordered_events(sd, col_arr, col2buf, initial_bufs, latencies, grad_board,
+                                ocra1_safe=ocra1_safe)
+        if events is not None:
+            tick("dict2bin.array_changelist_ready")
+            result = bdata_fast(events, initial_bufs, MARGA_BUFS, COUNTER_MAX)
+            tick("dict2bin.array_instruction_generation")
+            print("Generated {:d} changelist".format(len(events)))
+            return result
+
     changelist = []
     changelist_grad = []
     tick("dict2bin.start_changelist_and_gard_generation")
     for k, vals in sd.items(): # iterate over dictionary keys
         col_idx = col_arr.index(k)
-        if ocra1_safe and k in ("ocra1_vx", "ocra1_vy", "ocra1_vz", "ocra1_vz2"):
-            vals = _deduplicate_ocra1_events(*vals)
         changelist_grad_local = []
         buf_idces, values, masks = col2buf(col_idx, vals[1]) # single element or array of values
         t_corr = vals[0] - latencies[buf_idces[0]]

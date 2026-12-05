@@ -280,7 +280,7 @@ def generate_bdata(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX):
 
 def bdata_fast(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX):
     initial_bufs = np.array(initial_bufs, dtype=np.uint16)
-    npchangelist = np.array(changelist, dtype=np.int64)
+    npchangelist = np.asarray(changelist, dtype=np.int64)
     MARGA_BUFS = int(MARGA_BUFS)
     COUNTER_MAX = int(COUNTER_MAX)
     times, offsets, indices, values, future_cnts, bdata_fast_out = generate_bdata(npchangelist, initial_bufs, MARGA_BUFS, COUNTER_MAX)
@@ -312,5 +312,3 @@ if __name__ == "__main__":
     # print(unique_list)  # return for display
 
     print(bdata)
-
- 
