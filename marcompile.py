@@ -291,7 +291,7 @@ def dict2bin(
                                 ocra1_safe=ocra1_safe)
         if events is not None:
             tick("dict2bin.array_changelist_ready")
-            result = bdata_fast(events, initial_bufs, MARGA_BUFS, COUNTER_MAX)
+            result = bdata_fast(events, initial_bufs, MARGA_BUFS, COUNTER_MAX, trig_wait_time)
             tick("dict2bin.array_instruction_generation")
             print("Generated {:d} changelist".format(len(events)))
             return result
@@ -449,9 +449,9 @@ def cl2bin(
     # Track removed instruction events, but only warn when the number exceeds a minimum
     removed_instruction_warnings = []
     if USE_BDATA_FAST and len(changelist) > 20000:
-        _ = bdata_fast(changelist[:1], initial_bufs, MARGA_BUFS, COUNTER_MAX) # run once to compile and cache the function
+        _ = bdata_fast(changelist[:1], initial_bufs, MARGA_BUFS, COUNTER_MAX, trig_wait_time) # run once to compile and cache the function
         tick("cl2bin.bdata_[fast_compile]")
-        bdata_fast_results = bdata_fast(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX) # run once to compile and cache the function
+        bdata_fast_results = bdata_fast(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX, trig_wait_time) # run once to compile and cache the function
         tick("cl2bin.end_bdata_[fast]_instruction_generation")
         print("Generated {:d} changelist".format(len(changelist))) 
         if USE_BDATA_FAST == 1 or USE_BDATA_FAST == 3:

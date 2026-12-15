@@ -3,7 +3,7 @@ import numba as nb
 from marmachine import *
 # Use nb.njit with cache to save compiled result between runs
 @nb.njit(cache=True, fastmath=True)
-def generate_bdata(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX):
+def generate_bdata(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX, trig_wait_time=0):
     """
     JITted version: preallocate buffers sized by changelist length.
     Returns (times_arr, offsets_arr, indices_arr, values_arr).
@@ -145,7 +145,7 @@ def generate_bdata(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX):
             # remaining short segments -> nops (use leftover ex_tmp)
             est_nops += ex_tmp
 
-    est_total_inst = total_buf_writes + est_waits + est_nops + 1
+    est_total_inst = total_buf_writes + est_waits + est_nops + (2 if trig_wait_time != 0 else 1)
 
     # === part 4: generate bdata instructions ===
     bdata_size = est_total_inst + MARGA_BUFS + 100  # small margin
@@ -166,6 +166,14 @@ def generate_bdata(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX):
         top = (IDATA << 24) | (( (MARGA_BUFS - 1 - k) & 0x7f) << 24)
         word = np.uint32(top | ((k & 0xFF) << 16) | (np.uint32(ib) & 0xFFFF))
         bdata[instr_idx] = word
+        instr_idx += 1
+
+    # Emit the same initial trigger-wait instruction as cl2bin().
+    if trig_wait_time < 0:
+        bdata[instr_idx] = np.uint32((ITRIGFOREVER << 24) | (0 & 0xFFFFFF))
+        instr_idx += 1
+    elif trig_wait_time > 0:
+        bdata[instr_idx] = np.uint32((ITRIG << 24) | (np.uint32(trig_wait_time) & 0xFFFFFF))
         instr_idx += 1
 
     # timing helpers
@@ -278,12 +286,17 @@ def generate_bdata(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX):
 #     return unique_list
 
 
-def bdata_fast(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX):
+def bdata_fast(changelist, initial_bufs, MARGA_BUFS, COUNTER_MAX, trig_wait_time=0):
     initial_bufs = np.array(initial_bufs, dtype=np.uint16)
     npchangelist = np.asarray(changelist, dtype=np.int64)
     MARGA_BUFS = int(MARGA_BUFS)
     COUNTER_MAX = int(COUNTER_MAX)
-    times, offsets, indices, values, future_cnts, bdata_fast_out = generate_bdata(npchangelist, initial_bufs, MARGA_BUFS, COUNTER_MAX)
+    trig_wait_time = int(trig_wait_time)
+    if trig_wait_time > 0:
+        assert trig_wait_time <= COUNTER_MAX, "Data out of range"
+    times, offsets, indices, values, future_cnts, bdata_fast_out = generate_bdata(
+        npchangelist, initial_bufs, MARGA_BUFS, COUNTER_MAX, trig_wait_time
+    )
     return bdata_fast_out
 
 

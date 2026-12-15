@@ -165,6 +165,24 @@ class ArrayCompilerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Conflicting OCRA1 DAC values'):
                 self.compile(sd, enabled, safe=True)
 
+    def test_fast_compiler_matches_legacy_cl2bin_for_trigger_waits(self):
+        times = np.arange(20500, dtype=np.int64) * 20 + 2000
+        sd = {'rx0_en': (times, (np.arange(20500) & 1).astype(np.uint32))}
+        for trigger, expected_word in ((0, None), (-1, mc.insta(mc.ITRIGFOREVER, 0)), (150, mc.insta(mc.ITRIG, 150))):
+            legacy, _ = self.compile(sd, False, mode=0, trigger=trigger)
+            legacy_u32 = np.asarray(legacy, dtype=np.uint32)
+            for enabled in (False, True):
+                for mode in (1, 3):
+                    with self.subTest(trigger=trigger, enabled=enabled, mode=mode):
+                        actual, _ = self.compile(sd, enabled, mode=mode, trigger=trigger)
+                        self.assertEqual(actual.dtype, np.uint32)
+                        self.assertEqual(actual.tobytes(), legacy_u32.tobytes())
+                        if expected_word is not None:
+                            self.assertEqual(int(actual[mc.MARGA_BUFS]), int(expected_word))
+        for enabled in (False, True):
+            with self.assertRaises(AssertionError):
+                self.compile(sd, enabled, mode=1, trigger=mc.COUNTER_MAX + 1)
+
 
 if __name__ == '__main__':
     unittest.main()
