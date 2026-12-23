@@ -334,6 +334,28 @@ class Device:
                     assert np.all(
                         (0 <= vb) & (vb <= 1)
                     ), "Binary columns must be [0,1] or [False, True] valued"
+            elif key == "q_gate":
+                times = np.asarray(times, dtype=float)
+                values = np.asarray(vals)
+                mc.validate_q_gate(times, values)
+                # Drop redundant highs before matching each pulse to its falling edge.
+                keep = np.ones(len(times), dtype=bool)
+                keep[1:] = (values[1:] == 0) | (values[:-1] == 0)
+                times, values = times[keep], values[keep]
+                ticks = times_us(times + self._initial_wait) + master_offset_b
+                rises = np.flatnonzero(values)
+                falls = rises + 1
+                # Independent rounding at half ticks can stretch a pulse by one
+                # clock. Keep the RF edge and never round the duration upwards.
+                span = times[falls] - times[rises]
+                limit = np.floor((span + np.spacing(times[falls])) * self._fpga_clk_freq_MHz)
+                ticks[falls] = np.minimum(ticks[falls], ticks[rises] + limit.astype(np.int64))
+                short = rises[ticks[falls] <= ticks[rises]]
+                keep = np.ones(len(times), dtype=bool)
+                keep[short] = keep[short + 1] = False
+                keybin = (key,)
+                tbin = (ticks[keep],)
+                valbin = (values[keep].astype(np.int32),)
             elif key in ["leds"]:
                 keybin = (key,)
                 valbin = (vals.astype(np.int32),)
@@ -646,13 +668,13 @@ class Device:
                 continue
 
         # Convert digital outputs
-        for iol in ["tx_gate", "rx_gate", "trig_out", "leds"]:
+        for iol in ["tx_gate", "rx_gate", "q_gate", "trig_out", "leds"]:
             try:
                 t_bin, io = intd[iol]
                 t, io = convert_t(t_bin, io)
                 if iol == "leds":
                     io = io.astype(np.uint8).astype(float) / 256
-                    flodict[iol] = (t, io)
+                flodict[iol] = (t, io)
             except KeyError:
                 continue
 
@@ -690,7 +712,7 @@ class Device:
                 continue
 
         # Plot digital outputs
-        for iol in ["tx_gate", "rx_gate", "trig_out", "leds"]:
+        for iol in ["tx_gate", "rx_gate", "q_gate", "trig_out", "leds"]:
             try:
                 ios.step(*fd[iol], where="post", label=iol)
             except KeyError:

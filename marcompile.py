@@ -36,6 +36,8 @@ def tick(tag):
 
 
 grad_data_bufs = (1, 2)
+Q_GATE_MASK = 1 << 5
+Q_GATE_COLUMN = 43  # Append after the vibration channels to preserve existing indices.
 
 max_removed_instructions = 1000
 
@@ -150,7 +152,30 @@ def col2buf(col_idx, value):
         bit_idx = col_idx - 37 + 10
         val = (value << bit_idx,)
         mask = (0x1 << bit_idx,)
+    elif col_idx == Q_GATE_COLUMN:
+        buf_idx = (GATES_LEDS,)
+        val = (value * Q_GATE_MASK,)
+        mask = (Q_GATE_MASK,)
     return np.uint16(buf_idx), np.uint16(val), np.uint16(mask)
+
+
+def _q_gate_initial_state(initial_bufs):
+    # Each program writes all initial buffers before waiting for a trigger.
+    if initial_bufs[GATES_LEDS] & Q_GATE_MASK:
+        initial_bufs = initial_bufs.copy()
+        initial_bufs[GATES_LEDS] &= 0xffff ^ Q_GATE_MASK
+    return initial_bufs
+
+
+def validate_q_gate(times, values):
+    times, values = np.asarray(times), np.asarray(values)
+    if times.ndim != 1 or times.shape != values.shape or not np.all((values == 0) | (values == 1)):
+        raise ValueError("q_gate requires matching time and binary value arrays")
+    if not np.all(np.isfinite(times)) or np.any(times[1:] <= times[:-1]):
+        raise ValueError("q_gate times must be finite and strictly increasing")
+    # FINISH does not clear the FPGA output latch.
+    if values.size and values[-1] != 0:
+        raise ValueError("q_gate must return to zero before the sequence ends")
 
 
 def csv2bin(
@@ -192,6 +217,10 @@ def csv2bin(
         # remove dead time in the beginning taken up by simulated memory writes, if the input CSV is generated from the simulator
         # data[1:, 0] = data[1:, 0] - data[1, 0] + latencies.max()
         data[1:, 0] = data[1:, 0] - data[1, 0] + 10
+
+    initial_bufs = _q_gate_initial_state(initial_bufs)
+    if data.shape[1] > Q_GATE_COLUMN:
+        validate_q_gate(data[:, 0], data[:, Q_GATE_COLUMN])
 
     # Boolean: compare data offset by one row in time
     data_diff = data[:-1, 1:] != data[1:, 1:]
@@ -263,6 +292,10 @@ def dict2bin(
     trig_wait_time: nonzero values create a trigger instruction with an adjustable wait time in cycles.
     """
 
+    initial_bufs = _q_gate_initial_state(initial_bufs)
+    if 'q_gate' in sd:
+        validate_q_gate(*sd['q_gate'])
+
     col_arr = ['clock cycles', 'tx0_i', 'tx0_q', 'tx1_i', 'tx1_q', 'fhdo_vx', 'fhdo_vy', 'fhdo_vz', 'fhdo_vz2',
                'ocra1_vx', 'ocra1_vy', 'ocra1_vz', 'ocra1_vz2', 'rx0_rate', 'rx1_rate',
                'rx0_rate_valid', 'rx1_rate_valid', 'rx0_rst_n', 'rx1_rst_n', 'rx0_en', 'rx1_en',
@@ -273,7 +306,8 @@ def dict2bin(
                # rx gain control
                'rxgain_write', 'rxgain_sel', 'rxgain_reg',
                # vibration reference reg and gates
-               'vib_reg', 'vib_pinc_high_valid', 'vib_poff_high_valid', 'vib_pinc_valid', 'vib_poff_valid', 'vib_amp_valid', 'vib_rst', 
+               'vib_reg', 'vib_pinc_high_valid', 'vib_poff_high_valid', 'vib_pinc_valid', 'vib_poff_valid', 'vib_amp_valid', 'vib_rst',
+               'q_gate',
                ]
 
     # Both compiler paths consume the same complete, quantized DAC streams.

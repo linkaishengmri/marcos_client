@@ -165,6 +165,29 @@ class ArrayCompilerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Conflicting OCRA1 DAC values'):
                 self.compile(sd, enabled, safe=True)
 
+    def test_q_gate_shares_buffer_without_changing_other_bits(self):
+        initial = np.zeros(mc.MARGA_BUFS, np.uint16)
+        initial[mc.GATES_LEDS] = 0x8020  # Stale Q high must not survive initialization.
+        times = np.array([3000, 4000], dtype=np.int64)
+        sd = {k: (times, np.array([1, 0])) for k in
+              ('tx_gate', 'rx_gate', 'trig_out', 'rxgain_write', 'rxgain_sel')}
+        sd['leds'] = (times, np.array([0x55, 0xAA]))
+        sd['q_gate'] = (times + 100, np.array([1, 0]))
+        # Both the short and the accelerated long-sequence paths.
+        for fast in (False, True):
+            if fast:
+                sd['rx0_en'] = (np.arange(20500) * 20 + 5000, np.arange(20500) & 1)
+            words, _ = self.compile(sd, fast, initial=initial, trigger=-1)
+            gate_words = words[(words >> 24) == (0x80 | mc.GATES_LEDS)] & 0xFFFF
+            np.testing.assert_array_equal(gate_words, [0x8000, 0x551F, 0x553F, 0xAA20, 0xAA00])
+        self.assertEqual(initial[mc.GATES_LEDS], 0x8020)
+
+    def test_reject_invalid_or_unclosed_q_gate(self):
+        for times, values in [([100, 200], [0, 1]), ([100, 100], [1, 0]),
+                              ([100, 200], [2, 0]), ([100], [1, 0])]:
+            with self.assertRaisesRegex(ValueError, 'q_gate'):
+                self.compile({'q_gate': (np.array(times), np.array(values))}, True)
+
     def test_fast_compiler_matches_legacy_cl2bin_for_trigger_waits(self):
         times = np.arange(20500, dtype=np.int64) * 20 + 2000
         sd = {'rx0_en': (times, (np.arange(20500) & 1).astype(np.uint32))}
